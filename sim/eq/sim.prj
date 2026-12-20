@@ -1,0 +1,2 @@
+verilog work "../../rtl/equalizer.v"
+verilog work "tb_equalizer.v"

@@ -1,143 +1,179 @@
-# ATSC 1.0 (8VSB) Full Physical-Layer FPGA Demodulator & Modulator (Tier 3 Radio-on-Chip)
+# ATSC 1.0 (8VSB) receiver for the USRP B210 (Spartan-6 XC6SLX150)
 
-[![Language: Verilog](https://img.shields.io/badge/Language-Verilog%202001-blue.svg)](https://en.wikipedia.org/wiki/Verilog)
-[![Target: USRP B210](https://img.shields.io/badge/FPGA-Spartan--6%20XC6SLX150-orange.svg)](https://www.ettus.com/all-products/ub210-kit/)
-[![Host CPU: 0.0%](https://img.shields.io/badge/Host%20CPU%20PHY%20Load-0.0%25-brightgreen.svg)]()
-[![Output: MPEG-TS](https://img.shields.io/badge/Output-188--byte%20MPEG--TS%20over%20UDP-success.svg)]()
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+Complex baseband in, MPEG transport stream out, all in FPGA logic.
 
-A complete, synthesizable, hardware-native **ATSC 1.0 (8VSB Digital Television) Physical-Layer Demodulator and Modulator** implemented entirely in FPGA fabric (Ettus USRP B210 / Xilinx Spartan-6 XC6SLX150).
+> **Status: work in progress. Verified in simulation only. It has not yet run on hardware**, and it is not yet
+> integrated into the B210's UHD FPGA image (no place-and-route, no bitstream).
 
-Directly demodulates live over-the-air RF broadcasts (e.g. Channel 15 KNPB Reno PBS) from AD9361 complex baseband I/Q to 188-byte MPEG Transport Stream (MPEG-TS) packets on-chip, streaming directly over USB 3.0 to UDP (`udp://127.0.0.1:1234`) for hardware-accelerated playback in VLC or FFplay with **0.0% Host CPU PHY Demodulation Load**.
+This replaces an earlier design in this repository (tag `legacy-tier3`), whose README claimed a working receiver.
+It was not one: see [What was wrong with the previous design](#what-was-wrong-with-the-previous-design).
 
----
+## Status
 
-## Key Features & Highlights
+| Piece | State |
+|---|---|
+| Integer reference model (C++) | done; passes golden comparison and 18 stress cases |
+| Verilog receiver (`rtl/atsc_rx_top.v`) | written; blocks bit-exact with the model in ISim |
+| Whole-chain RTL simulation | passes: 2.6 million I/Q samples to 1,296 transport packets, identical to the model |
+| Synthesis (XST) | fits, 104 MHz estimate against a 100 MHz target |
+| Place-and-route inside the B210 image | **not done** |
+| On-air test on hardware | **not done** |
 
-- **Pure Hardware Radio-on-Chip (Tier 3):** Complete ATSC 8VSB physical layer pipeline executes strictly in FPGA RTL. Host CPU never filters, mixes, synchronizes, equalizes, decodes, or touches baseband I/Q samples.
-- **Bandwidth Reduction (97.4%):** Compresses raw baseband I/Q stream ($47.35\text{ MB/s}$ at 11.838 MSps) down to exact standard ATSC MPEG-TS payload rate (**$19.28\text{ Mbps}$ / $2.42\text{ MB/s}$**).
-- **Spartan-6 DSP48A1 Column RPM Optimization:** Utilizes 176 of 180 DSP48A1 slices (97%) with pipelined logic-slice LUT multipliers to avoid Spartan-6 cascade chain limit violations.
-- **Cycle-Accurate Carrier & Timing Synchronization:**
-  - 256-entry Sin/Cos NCO with 32-bit Phase Accumulator translating pilot tone ($\Delta f = -2.690559\text{ MHz}$) to DC.
-  - Linear/Farrow fractional interpolator with exact NCO carry-out symbol recovery.
-  - Decision-directed 24-tap Least Mean Squares (LMS) adaptive channel equalizer.
-  - 12-Phase Parallel Rate-2/3 Trellis Viterbi decoder.
-  - 52-branch convolutional deinterleaver and Reed-Solomon RS(207, 187, t=10) decoder.
-  - PRBS Galois LFSR derandomizer and elastic FIFO MPEG sync byte (`0x47`) depadder.
-- **Zero-CPU Host Streamer:** C++ streamer reads 32-bit packed MPEG words from UHD DMA and delivers framed 1316-byte UDP datagrams to `udp://127.0.0.1:1234`.
+## Signal chain
 
----
-
-## Architecture & Demodulator Pipeline
-
-```mermaid
-flowchart LR
-    RF["AD9361 RFIC<br/>(11.838 MSps I/Q)"] --> RRC["1. RRC Filter<br/>(35-tap, alpha=0.1152)"]
-    RRC --> FPLL["2. Carrier FPLL<br/>(Pilot DC Lock & Q Discard)"]
-    FPLL --> AGC["3. DC Blocker & AGC<br/>(8VSB Grid Normalize)"]
-    AGC --> STR["4. Symbol Timing<br/>(Farrow Interpolator)"]
-    STR --> FS["5. Segment Framer<br/>(Sync Correlator & Flywheel)"]
-    FS --> EQ["6. LMS Equalizer<br/>(24-tap Systolic)"]
-    EQ --> VIT["7. Viterbi Decoder<br/>(12-Phase Trellis)"]
-    VIT --> DEINT["8. Deinterleaver<br/>(52-Branch Conv)"]
-    DEINT --> RS["9. RS Decoder<br/>(207, 187, t=10)"]
-    RS --> PRBS["10. Derandomizer<br/>(Galois LFSR)"]
-    PRBS --> DEPAD["11. TS Depadder<br/>(0x47 Sync Insertion)"]
-    DEPAD --> USB["USB 3.0 DMA<br/>(19.28 Mbps TS)"]
+```
+21.524476 MSps I/Q (2 samples/symbol)
+  -> rrc_fir x2     65-tap matched filter
+  -> fpll           pilot carrier loop (CORDIC), real part only; loop narrows after field sync
+  -> dcagc          pilot DC removal, AGC
+  -> seg_sync       cubic interpolator, segment sync, timing loop with a +/-120 ppm acquisition sweep
+  -> field_sync     PN511/PN63 detection with flywheel
+  -> equalizer      128 feed-forward (80 ahead) + 192 decision-feedback taps, delayed LMS
+  -> trellis_dec    12-way 4-state decoder, register-exchange traceback
+  -> deint          52-branch convolutional byte deinterleaver
+  -> rs_dec         Reed-Solomon (207,187,t=10)
+  -> derand         derandomiser, 0x47 insertion, transport-error bit
+188-byte MPEG-TS packets (19.39 Mbit/s)
 ```
 
----
+One 100 MHz clock. Input samples must be at least 4 clocks apart.
 
-## Demodulator Pipeline Breakdown
+## Test results
 
-| Stage | Module | Description | Implementation Details |
+Test signal: RF channel 15 (479 MHz), received off air with a B210, about 3 s per capture. Captures are not
+published (they contain broadcast programming); `sim/capture.py` makes your own.
+Golden reference: the GNU Radio 3.10.12 `gr-dtv` ATSC receiver.
+
+### Model against GNU Radio
+
+| Measure | Capture A | Capture B |
+|---|---|---|
+| Clean GNU Radio packets missing from model output (in order) | 0 of 17,584 | 0 of 9,639 |
+| Uncorrectable packets, total | 47 of 38,424 (0.12 %) | 47 of 38,424 (0.12 %) |
+| Uncorrectable after the first 10 % | 0 | 0 |
+
+- The model converges in about 0.1 s. `gr-dtv` took about 1.4 s on capture A, which is why it has fewer clean packets.
+- GNU Radio's first 15-16 "clean" packets are the descrambler sequence of all-zero start-up buffers, not broadcast
+  data; `model/report.py` excludes them.
+- Error-correction stages fed with GNU Radio's equaliser output: 0 of 16,446 transport packets differ;
+  RS corrected 9,579 bytes; 2,000/2,000 injected 1-10 error blocks fixed, 2,000/2,000 11-error blocks flagged.
+
+### Model stress cases (`model/stress.py`, impairments added to capture A)
+
+"Clean" = packets without the transport-error bit; "need" allows for acquisition and outage time.
+
+| Case | Impairment | Clean / need | Errors, last 0.5 s |
 |---|---|---|---|
-| **1. Matched Filter** | [`atsc_rrc_filter.v`](rtl/rx/atsc_rrc_filter.v) | Root-Raised Cosine matched filter ($\alpha = 0.1152$, 35 taps). | I-channel uses DSP48A1 multipliers; Q-channel uses logic slice multipliers. |
-| **2. Carrier FPLL** | [`atsc_fpll_qdiscard.v`](rtl/rx/atsc_fpll_qdiscard.v) | Frequency & Phase-Locked Loop for pilot acquisition. | 256-entry Q15 trigonometric ROM, 32-bit NCO with `FTW = 0x3A2E8BA3` (+2.69 MHz). |
-| **3. DC Blocker & AGC** | [`atsc_dc_blocker_agc.v`](rtl/rx/atsc_dc_blocker_agc.v) | Pilot DC offset remover and 8VSB amplitude normalizer. | 4096-sample moving average filter and fast-attack slow-decay AGC loop. |
-| **4. Timing Recovery** | [`atsc_sync_timing.v`](rtl/rx/atsc_sync_timing.v) | Symbol Clock Recovery (11.838 MSps $\to$ 10.762 MSps). | Linear/Farrow cubic fractional interpolator with exact NCO carry-out strobe. |
-| **5. Segment Framer** | [`atsc_fs_checker.v`](rtl/rx/atsc_fs_checker.v) | Segment Sync Correlator & Field Synchronizer. | Correlates `+5, -5, -5, +5` sync pattern with flywheel tracker and PN511 detection. |
-| **6. LMS Equalizer** | [`atsc_equalizer.v`](rtl/rx/atsc_equalizer.v) | 24-tap Adaptive Channel Equalizer. | 2-stage pipelined systolic adder tree; eliminates long DSP cascade chains. |
-| **7. Trellis Viterbi** | [`atsc_viterbi_decoder.v`](rtl/rx/atsc_viterbi_decoder.v) | Rate-2/3 12-Phase Parallel Viterbi Decoder. | 12 commutated 4-state ACS survivor path units generating 207 bytes / segment. |
-| **8. Deinterleaver** | [`atsc_deinterleaver.v`](rtl/rx/atsc_deinterleaver.v) | 52-Branch Convolutional Byte Deinterleaver ($B=52, M=4$). | Uses FPGA Block RAM circular delay FIFO buffers ($5,304\text{ bytes}$). |
-| **9. RS Decoder** | [`atsc_rs_decoder.v`](rtl/rx/atsc_rs_decoder.v) | Reed-Solomon RS(207, 187, $t=10$) Decoder. | Corrects up to 10 byte errors per codeword over Galois Field $\text{GF}(2^8)$. |
-| **10. Derandomizer** | [`atsc_derandomizer.v`](rtl/rx/atsc_derandomizer.v) | ATSC PRBS Descrambler ($X^{14} + X^{11} + 1$). | Parallel 8-bit Galois LFSR initialized to `0x018F` at each Field Sync. |
-| **11. TS Depadder** | [`atsc_depad.v`](rtl/rx/atsc_depad.v) | MPEG Transport Stream Packet Formatter. | Elastic FIFO inserts `0x47` sync byte to produce standard 188-byte packets. |
+| clean | none | 38,377 / 34,813 | 0.00 % |
+| drop1ms | 1 ms of zeros | 38,190 / 29,643 | 0.00 % |
+| drop50ms | 50 ms of zeros | 36,623 / 29,011 | 0.00 % |
+| drop500ms | 500 ms of zeros | 31,631 / 21,919 | 0.00 % |
+| ppm+100 / ppm-100 | sample clock offset | 38,377 / 32,231 | 0.00 % |
+| ppm+30 | sample clock offset | 38,377 / 32,235 | 0.00 % |
+| cfo+50k / cfo-50k | carrier offset | 38,377 / 32,235 | 0.00 % |
+| level-30dB / level+6dB | input level | 38,377 / 32,235 | 0.00 % |
+| snr18 | added noise, 18 dB | 38,377 / 32,235 | 0.00 % |
+| post8us-6dB | echo +8 us, -6 dB | 38,066 / 25,788 | 0.00 % |
+| post8us-6dB-90 | same, 90 degrees | 38,065 / 25,788 | 0.00 % |
+| pre2us-6dB | pre-echo -2 us, -6 dB | 34,715 / 25,788 | **0.26 %** (least margin; limit 0.5 %) |
+| post2us-10dB | echo +2 us, -10 dB | 38,377 / 29,656 | 0.00 % |
+| post15us-10dB | echo +15 us, -10 dB | 38,376 / 25,788 | 0.00 % |
+| post0.2us-6dB | echo +0.2 us, -6 dB, inverted | 38,377 / 29,656 | 0.00 % |
 
----
+These are static, single synthetic echoes on one real capture. Moving echoes, several echoes at once, adjacent
+channel interference and weak real signals are **untested**.
 
-## FPGA Resource Utilization (Xilinx Spartan-6 XC6SLX150)
+### RTL simulation (ISE 14.7 ISim), bit-exact against the model
 
+| Test | Scope | Result |
+|---|---|---|
+| `sim/fe/run.sh` | rrc_fir, fpll, dcagc; 200,000 samples, both loop widths | 0 errors at every stage |
+| `sim/fe/run_sync.sh` | seg_sync, field_sync; 640k symbols | 0 errors |
+| `sim/fe/run_sync.sh` (100 ppm input) | same, with acquisition sweep | 0 errors |
+| `sim/eq/run.sh 3 35` | equalizer; 970 segments, 807,040 symbols, mid-run restart | 0 errors |
+| `sim/backend/run.sh 15600 1248` | trellis to TS; 1,236 segments, 5,747 corrected bytes, 274 uncorrectable | 0 errors |
+| `sim/backend/run.sh 16224 384 100` | part of a field dropped | 0 errors after resync |
+| `CPS=8 sim/backend/run.sh ...` | fastest symbol rate the back end allows | 0 errors |
+| `sim/rs/run.sh` | 76 blocks: clean, 1-10 errors, 11+ errors, edge cases | pass |
+| `sim/fe/run_top.sh` | whole receiver, I/Q to TS | 1,296 of 1,296 packets identical to the model; 0 continuity errors in 1,185 checks |
+
+In the whole-chain run 47 packets (all in the first 50) are flagged uncorrectable while the equaliser converges.
+That run covers 0.12 s of signal and does not exercise restart.
+
+The equaliser testbench's negative path (does the testbench fail when it should) was checked by inspection only.
+
+### Synthesis (XST 14.7, xc6slx150-3; estimates, before place-and-route)
+
+Whole receiver: **24,832 LUT (26 %), 12,946 FF (7 %), 111 DSP48A1 (61 %), 26 block RAM (9 %), 9.59 ns (104 MHz).**
+
+| Module | LUT | DSP | Block RAM | Min period |
+|---|---|---|---|---|
+| rrc_fir (x2) | 1,406 each | 9 each | 0 | 3.4 ns |
+| fpll | 3,447 | 6 | 4 | 7.8 ns |
+| dcagc | 311 | 3 | 0 | 6.9 ns |
+| seg_sync | 1,361 | 4 | 2 | 8.3 ns |
+| field_sync | 191 | 0 | (buffer) | 6.4 ns |
+| equalizer | 11,938 | 80 | 7 | 8.2 ns |
+| atsc_backend (four modules below) | 4,003 | 0 | 12 | 9.0 ns |
+| &nbsp;&nbsp;rs_dec | 1,874 | 0 | 1 | 7.8 ns |
+
+The stock B210 image already uses 152 of 180 DSP slices and 190 of 268 block RAMs, so the receiver can only go
+in after removing the transmit chain and second radio. That work is not done.
+
+## Findings worth knowing
+
+- **Carrier loop bandwidth decided the echo cases.** A loop wide enough to acquire (about 13 kHz) jitters on data
+  noise; with strong echoes weakening the pilot, the equaliser cannot follow. Narrowing after field sync fixed all four.
+- **Decision-directed "SNR" can lie.** Random output scores about 18 dB against the nearest 8VSB level. The fault
+  was only visible by comparing symbol decisions with a clean run.
+- **64 equaliser taps are enough for a clean signal and nothing else.** Echoes needed 128 + 192.
+- **Timing needs an acquisition sweep.** At 100 ppm the segment-sync correlator smears before it can lock.
+- **ISim zero-extends `wire signed [W] w = narrow_signed;`** (seen repeatedly). Write sign extension explicitly.
+- Also in Verilog: one unsigned operand (including a part-select) makes `>>>` a logical shift.
+
+### Bugs found by review, not by the tests
+
+- Back end: readout too slow at 8 clocks/symbol (dropped a packet); spurious bytes on mid-stream reset; a
+  dual-port block RAM read/write collision that behavioural simulation cannot show; a RAM that did not infer.
+- Model: no reacquisition after a 1 ms dropout; no lock at +/-100 ppm; failed with -6 dB echoes; pass criteria
+  that accepted large amounts of corrupt output; left shifts of negative values.
+
+## What was wrong with the previous design
+
+The Reed-Solomon module only stripped parity; the "Viterbi" decoder was a level slicer; timing recovery was never
+updated; field sync was never detected; the equaliser had no training; the derandomiser used the wrong sequence;
+and the bitstream missed timing by 32 paths (21.6 MHz achievable). The video it appeared to produce came from GNU
+Radio on the host CPU.
+
+## Not yet tested or built
+
+- Integration into the UHD B210 image, the 21.524476 MSps sample path, packing TS bytes to the host, place-and-route.
+- The AD9361 at 2 samples/symbol (captures were recorded at 1.1 and resampled in software).
+- Reset or restart in the middle of a stream for the whole front end; watchdog behaviour in RTL.
+- Host software.
+
+## Reproducing
+
+Needs Xilinx ISE 14.7 (set `XILINX_SETTINGS` to your `settings64.sh`), g++, Python with NumPy/SciPy, GNU Radio 3.10.
+
+```sh
+tools/fetch_ref.sh                      # gr-dtv sources used for constants and checks
+python3 sim/capture.py 36 captures/ch15.cf32 3          # your own capture (edit the frequency for your channel)
+python3 sim/gr_dump.py captures/ch15.cf32 captures/stages
+model/run_tests.sh                      # golden comparison + stress cases
+sim/backend/run.sh ; sim/rs/run.sh ; sim/fe/run.sh ; sim/fe/run_sync.sh ; sim/eq/run.sh ; sim/fe/run_top.sh
+sim/synth/synth.sh <top> rtl/<files>.v
 ```
-========================================================================
-Device Utilization Summary (Selected Device: 6slx150fgg484-3):
-------------------------------------------------------------------------
-  Slice Logic Registers:       30,447 / 184,304   (16%)
-  Slice Logic LUTs:            34,680 /  92,152   (37%)
-    Used as Logic:             29,129 /  92,152   (31%)
-    Used as Memory:             5,551 /  21,680   (25%)
-  Block RAM / FIFO:               190 /     268   (70%)
-  DSP48A1 Slices:                 176 /     180   (97%)
-  Global Clock Buffers (BUFG):      4 /      16   (25%)
-========================================================================
-```
 
----
+The back-end window arguments (`15600 1248` etc.) refer to segment numbers in our capture A.
 
-## Quick Start & Usage
+## Layout
 
-### 1. Build Host Streamer
-```bash
-make streamer
-# or manually:
-g++ -O3 host/b210_fpga_atsc_streamer.cpp -o bin/b210_fpga_atsc_streamer -luhd -lpthread
-```
+`rtl/` Verilog &middot; `model/` reference receiver and its tests &middot; `sim/` testbenches, capture and golden scripts
+&middot; `tools/` helpers
 
-### 2. Run Live Hardware Demodulator
-Tune to your local ATSC channel (e.g. Channel 15, 35 dB gain):
-```bash
-./bin/b210_fpga_atsc_streamer 15 35 1234 /home/user1/uhd_images/usrp_b210_fpga.bin
-```
+## Credits and license
 
-### 3. Open Stream in VLC / FFplay
-Open the real-time UDP stream in VLC or FFplay:
-
-```bash
-# VLC (Note the '@' listening syntax)
-vlc udp://@:1234 --network-caching=1000
-
-# FFplay
-ffplay -f mpegts -fflags nobuffer udp://127.0.0.1:1234
-```
-
----
-
-## Verification & Simulation
-
-Run the complete 11-stage pipeline testbench in Xilinx ISim:
-```bash
-make sim
-```
-
-Sample ISim verification output:
-```
-=== PIPELINE STAGE COUNTERS ===
-in_valid:           5919
-rrc_valid:          5919
-fpll_valid:         5918
-agc_valid:          5918
-timing_valid:       5380
-fs_valid:           5380
-eq_valid:           5379
-vit_valid:          1337
-deint_valid:        1337
-rs_valid:           1217
-derand_valid:       1217
-ts_valid:           1224
-```
-
----
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
+Built by the repository owner with Claude Code (Anthropic), Antigravity (Google Gemini) and Kimi Code (Moonshot AI),
+which wrote and cross-reviewed parts of it. GPL-3.0-or-later: the model and RTL follow the conventions of GNU
+Radio's `gr-dtv` (GPL-3.0-or-later), and some constants are generated from it.

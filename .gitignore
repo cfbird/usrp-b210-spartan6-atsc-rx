@@ -1,21 +1,24 @@
-# Build outputs
-bin/
-build/
-*.o
+ref/
+captures/
+build_backup/
+vec/
+*.ts
+*.sc16
+*.cf32
 *.bin
 *.bit
-*.d
+*.exe
+*.wdb
 *.log
-
-# Simulation artifacts
-sim/tb_sim
-sim/isim/
-sim/*.wdb
-sim/*.cmd
-sim/*.log
-sim/fuse*
-
-# OS / Editor
-.DS_Store
-*.swp
-*~
+isim/
+xst/
+_xmsgs/
+fuse*
+model/rx
+model/test_backend
+__pycache__/
+sim/synth/*/
+sim/fe/sim.prj
+sim/fe/sintab.hex
+sim/backend/sim.prj
+bin/

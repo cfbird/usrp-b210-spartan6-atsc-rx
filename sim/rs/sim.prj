@@ -1,0 +1,2 @@
+verilog work "../../rtl/rs_dec.v"
+verilog work "tb_rs_dec.v"
