@@ -119,7 +119,7 @@ RTL simulation did not catch an XST mis-synthesis (below), so the synthesized ne
 |---|---|
 | rrc_fir, fpll, dcagc (chained) | pass |
 | seg_sync, field_sync | pass |
-| equalizer | short run (3 segments in, 1 out): 0 sample errors; a longer run is still to be done |
+| equalizer | 38 output segments (31,616 symbols), including training on a field sync: 0 sample errors. Too slow to run the full 807,040-symbol set; mid-run restart not covered |
 | trellis_dec, deint, derand | pass (180 segments) |
 | rs_dec | pass (76 blocks) |
 | top-level glue, B210 wrapper, async FIFOs | **not simulated as netlists** |
