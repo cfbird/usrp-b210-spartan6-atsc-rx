@@ -11,10 +11,12 @@ module rrc_fir (
     // synthesis translate_off
     initial for (k = 0; k < 65; k = k + 1) x[k] = 0;
     // synthesis translate_on
-    always @(posedge clk) if (in_valid) begin
-        x[0] <= in_data;
-        for (k = 1; k < 65; k = k + 1) x[k] <= x[k-1];
-    end
+    always @(posedge clk)
+        if (rst) for (k = 0; k < 65; k = k + 1) x[k] <= 16'sd0;   // history must not survive a reset
+        else if (in_valid) begin
+            x[0] <= in_data;
+            for (k = 1; k < 65; k = k + 1) x[k] <= x[k-1];
+        end
     reg [1:0] ph; reg run;
     always @(posedge clk) begin
         if (rst) begin run <= 0; ph <= 0; end
@@ -66,7 +68,7 @@ module rrc_fir (
         t0 <= h[0] + h[1] + h[2]; t1 <= h[3] + h[4] + h[5]; t2 <= h[6] + h[7] + h[8];
         u0 <= t0 + t1; t2d <= t2;
         total <= u0 + t2d;
-        out_valid <= d5;
+        out_valid <= d5 && !rst;
         if (d5) out_data <= rn > 40'sd131071 ? 18'sd131071 : rn < -40'sd131072 ? -18'sd131072 : rn[17:0];
     end
 endmodule

@@ -1,7 +1,7 @@
 // 12-way ATSC trellis decoder (register exchange, depth 32) + 797-deep branch FIFOs + output reorder.
 // Bit-exact with model/backend.h TrellisMux.  Symbols must be >= 8 clocks apart.
 `timescale 1ns/1ps
-module trellis_dec #(parameter BYTE_CLKS = 6, parameter GAP_CLKS = 4000) (
+module trellis_dec #(parameter BYTE_CLKS = 6, parameter GAP_CLKS = 5000) (
     input  wire              clk, rst,
     input  wire              in_valid,
     input  wire              in_sop,          // symbol 0 of a segment (segment sync)

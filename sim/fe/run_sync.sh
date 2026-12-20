@@ -7,6 +7,6 @@ printf 'verilog work ../../rtl/seg_sync.v\nverilog work ../../rtl/field_sync.v\n
 echo "run all; quit" > vec/run.tcl
 fuse -i ../../rtl -prj sim.prj -o vec/tbs work.tb_sync > vec/fuse_s.log 2>&1 || { grep -E 'ERROR' vec/fuse_s.log | head; exit 2; }
 ./vec/tbs -tclbatch vec/run.tcl -log vec/isim_s.log >/dev/null 2>&1
-grep -E 'mismatch|wrong|RESULT' vec/isim_s.log | tail -14
+grep -E 'mismatch|wrong|^pass|RESULT' vec/isim_s.log | tail -14
 rm -rf isim fuse.* fuseRelaunch.cmd isim.wdb
 grep -q 'RESULT: PASS' vec/isim_s.log

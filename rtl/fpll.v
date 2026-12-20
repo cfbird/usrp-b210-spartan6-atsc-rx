@@ -8,13 +8,14 @@ module fpll (
     output reg out_valid, output reg signed [17:0] out_data
 );
     reg signed [15:0] sintab [0:4095];
-    initial $readmemh("sintab.hex", sintab);
+`include "sintab_init.vh"
     reg [31:0] ph, ftw;
     reg signed [15:0] sn, cs; reg signed [17:0] i0, q0;
     // error delay line: CORDIC results queue up, each input sample consumes one (8 zeros preloaded)
     reg signed [15:0] eq_ [0:15]; reg [3:0] ewp, erp;
     reg [3:0] ffill;
-    wire signed [15:0] err_q = eq_[erp];
+    reg [3:0] nc;                                        // samples consumed since clear, saturating at 8
+    wire signed [15:0] err_q = nc == 4'd8 ? eq_[erp] : 16'sd0;   // the first 8 use zero even before the queue is preloaded
     wire signed [15:0] err = err_q > 16'sd16384 ? 16'sd16384 : err_q < -16'sd16384 ? -16'sd16384 : err_q;   // +/- quarter turn
     wire signed [31:0] err32 = {{16{err[15]}}, err};
     // shifts are done in their own signed wires: inside an unsigned expression >>> would shift in zeros
@@ -38,6 +39,7 @@ module fpll (
         u1 <= in_valid && !clear; u2 <= u1 && !clear; u3 <= u2 && !clear;
         if (in_valid) begin ki_r <= ki; kp_r <= kp; end
         if (u1) ftw_i <= ftw - ki_r;
+        if (clear) nc <= 0; else if (in_valid && nc != 4'd8) nc <= nc + 1'b1;
         if (clear) begin ph <= 0; ftw <= 32'h2000_0000; erp <= 0; end
         else begin
             if (in_valid) erp <= erp + 1'b1;
@@ -46,10 +48,14 @@ module fpll (
         end
     end
     // preload eight zeros after a clear (1 per clock), then CORDIC results
+    // ONE write statement with muxed data: with two (constant in one branch) XST built a RAM that only stored zeros
+    wire filling = ffill != 4'd8;
+    wire qwe = !clear && (filling || zv);
+    wire signed [15:0] qd = filling ? 16'sd0 : zout;
+    always @(posedge clk) if (qwe) eq_[ewp] <= qd;
     always @(posedge clk) begin
         if (clear) begin ewp <= 0; ffill <= 0; end
-        else if (ffill != 4'd8) begin eq_[ewp] <= 16'sd0; ewp <= ewp + 1'b1; ffill <= ffill + 1'b1; end
-        else if (zv) begin eq_[ewp] <= zout; ewp <= ewp + 1'b1; end
+        else if (qwe) begin ewp <= ewp + 1'b1; if (filling) ffill <= ffill + 1'b1; end
     end
     // complex mix
     reg signed [33:0] m1, m2, m3, m4;

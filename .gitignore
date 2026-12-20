@@ -22,3 +22,7 @@ sim/fe/sim.prj
 sim/fe/sintab.hex
 sim/backend/sim.prj
 bin/
+build/
+stock/
+host/atsc_b210_rx
+sim/netlist/*/

@@ -1,0 +1,137 @@
+diff --git a/fpga/usrp3/lib/radio_200/radio_legacy.v b/fpga/usrp3/lib/radio_200/radio_legacy.v
+index 76183b4..0f6d5f5 100644
+--- a/fpga/usrp3/lib/radio_200/radio_legacy.v
++++ b/fpga/usrp3/lib/radio_200/radio_legacy.v
+@@ -18,7 +18,10 @@ module radio_legacy
+     parameter NEW_HB_DECIM = 0,
+     parameter SOURCE_FLOW_CONTROL = 0,
+     parameter USER_SETTINGS = 0,
+-    parameter DEVICE = "SPARTAN6"
++    parameter DEVICE = "SPARTAN6",
++    parameter HAS_DUC = 1,          // 0: no transmit DSP chain (TX idle register still drives the codec)
++    parameter HAS_DDC = 1,          // 0: no receive DSP chain
++    parameter ATSC = 0              // 1: ATSC receiver, selected at run time by user register 0 bit 0
+   )
+   (input radio_clk, input radio_rst,
+    input [31:0] rx, output reg [31:0] tx,
+@@ -165,6 +168,8 @@ module radio_legacy
+       .debug(debug_radio_ctrl_proc));
+ 
+    reg [63:0]     rb_data_user;
++   wire           atsc_enable;       // user register 0 bit 0
++   wire [63:0]    atsc_status;       // user readback 1
+ generate
+    if (USER_SETTINGS == 1) begin
+       wire           set_stb_user;
+@@ -207,14 +212,18 @@ generate
+         (.clk(radio_clk), .rst(radio_rst), .strobe(set_stb_user), .addr(set_addr_user), .in(set_data_user),
+          .out(user_reg_1_value), .changed());
+ 
++      assign atsc_enable = user_reg_0_value[0];
++
+       always @* begin
+          case(rb_addr_user)
+             8'd0 : rb_data_user <= {user_reg_1_value, user_reg_0_value};
++            8'd1 : rb_data_user <= atsc_status;
+             default : rb_data_user <= 64'd0;
+          endcase
+       end
+ 
+    end else begin    //for USER_SETTINGS == 1
++      assign atsc_enable = 1'b0;
+       always @* rb_data_user <= 64'd0;
+    end
+ endgenerate
+@@ -347,6 +356,7 @@ endgenerate
+    wire 	txsample_tvalid, txsample_tready;
+    wire [31:0] 	sample_tx;
+    wire 	ack_or_error, packet_consumed;
++   wire 	strobe_tx;          // was implicit; must be declared now that its driver sits in a generate block
+    wire [11:0] 	seqnum;
+    wire [63:0] 	error_code;
+    wire [31:0] 	sid;
+@@ -386,12 +396,18 @@ endgenerate
+       .o_tdata(txresp_tdata_r), .o_tlast(txresp_tlast_r), .o_tvalid(txresp_tvalid_r), .o_tready(txresp_tready_r));
+ 
+    wire [31:0]       debug_duc_chain;
++generate if (HAS_DUC) begin : with_duc
+    duc_chain #(.BASE(SR_TX_DSP), .DSPNO(0), .WIDTH(24), .NEW_HB_INTERP(NEW_HB_INTERP),.DEVICE(DEVICE)) duc_chain
+      (.clk(radio_clk), .rst(radio_rst), .clr(1'b0),
+       .set_stb(set_stb),.set_addr(set_addr),.set_data(set_data),
+       .tx_fe_i(tx_fe_i),.tx_fe_q(tx_fe_q),
+       .sample(sample_tx), .run(run_tx), .strobe(strobe_tx),
+       .debug(debug_duc_chain) );
++end else begin : no_duc
++   assign tx_fe_i = 24'd0;
++   assign tx_fe_q = 24'd0;
++   assign strobe_tx = run_tx;        // consume and discard anything the host sends
++end endgenerate
+ 
+ `ifdef DELETE_FORMAT_CONVERSION
+    assign 	     tx_tdata_i = tx_tdata_r;
+@@ -445,12 +461,34 @@ endgenerate
+    // Digital Loopback TX -> RX (Pipeline immediately inside rx_frontend).
+    wire [31:0] 	     rx_fe = loopback ? tx : rx;
+ 
++   wire [31:0]       ddc_sample;
++   wire              ddc_strobe;
++generate if (HAS_DDC) begin : with_ddc
+    ddc_chain #(.BASE(SR_RX_DSP), .DSPNO(0), .WIDTH(24), .NEW_HB_DECIM(NEW_HB_DECIM), .DEVICE(DEVICE)) ddc_chain
+      (.clk(radio_clk), .rst(radio_rst), .clr(1'b0),
+       .set_stb(set_stb),.set_addr(set_addr),.set_data(set_data),
+       .rx_fe_i({rx_fe[31:16],8'd0}),.rx_fe_q({rx_fe[15:0],8'd0}),
+-      .sample(sample_rx), .run(run_rx), .strobe(strobe_rx),
++      .sample(ddc_sample), .run(run_rx), .strobe(ddc_strobe),
+       .debug(debug_ddc_chain) );
++end else begin : no_ddc
++   assign ddc_sample = 32'd0;
++   assign ddc_strobe = 1'b0;
++end endgenerate
++
++generate if (ATSC) begin : with_atsc
++   wire [31:0] ts_word;
++   wire        ts_strobe;
++   atsc_b210 atsc
++     (.radio_clk(radio_clk), .radio_rst(radio_rst), .enable(atsc_enable), .rx(rx_fe),
++      .ts_word(ts_word), .ts_strobe(ts_strobe), .status(atsc_status),
++      .bus_clk(bus_clk), .bus_rst(bus_rst));
++   assign sample_rx = atsc_enable ? ts_word : ddc_sample;
++   assign strobe_rx = atsc_enable ? (ts_strobe & run_rx) : ddc_strobe;
++end else begin : no_atsc
++   assign atsc_status = 64'd0;
++   assign sample_rx = ddc_sample;
++   assign strobe_rx = ddc_strobe;
++end endgenerate
+ 
+ `ifdef DELETE_FORMAT_CONVERSION
+    assign 	     rx_prefc_tdata_r = rx_tdata_i;
+diff --git a/fpga/usrp3/top/b200/b200_core.v b/fpga/usrp3/top/b200/b200_core.v
+index f03c5ea..f9e0234 100644
+--- a/fpga/usrp3/top/b200/b200_core.v
++++ b/fpga/usrp3/top/b200/b200_core.v
+@@ -300,13 +300,15 @@ module b200_core
+    assign fe0_gpio_out = fe0_gpio_out32[7:0];
+ 
+    radio_legacy #(
++      // ATSC build: radio 0 keeps its receive chain (raw capture) and gains the receiver
++      .HAS_DUC(0), .HAS_DDC(1), .ATSC(1),
+       .RADIO_FIFO_SIZE(RADIO_FIFO_SIZE),
+       .SAMPLE_FIFO_SIZE(SAMPLE_FIFO_SIZE),
+       .FP_GPIO(1),
+       .NEW_HB_INTERP(1),
+       .NEW_HB_DECIM(1),
+       .SOURCE_FLOW_CONTROL(0),
+-      .USER_SETTINGS(0),
++      .USER_SETTINGS(1),
+       .DEVICE("SPARTAN6")
+    ) radio_0 (
+       .radio_clk(radio_clk), .radio_rst(radio_rst),
+@@ -332,6 +334,8 @@ module b200_core
+    assign fe1_gpio_out = fe1_gpio_out32[7:0];
+ 
+    radio_legacy #(
++      // ATSC build: radio 1 keeps its control plane only
++      .HAS_DUC(0), .HAS_DDC(0),
+       .RADIO_FIFO_SIZE(RADIO_FIFO_SIZE),
+       .SAMPLE_FIFO_SIZE(SAMPLE_FIFO_SIZE),
+       .FP_GPIO(0),

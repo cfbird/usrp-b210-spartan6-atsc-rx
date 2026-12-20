@@ -104,7 +104,7 @@ module tb_rs_dec;
                 end
             end
 
-            // Deassert input and wait exactly 4000 clocks (contract minimum inter-block spacing)
+            // Deassert input and wait exactly 5000 clocks (contract minimum inter-block spacing)
             in_valid = 1'b0;
             in_first = 1'b0;
             in_tag   = 1'b0;
@@ -113,7 +113,7 @@ module tb_rs_dec;
             out_cnt      = 0;
             last_out_cyc = -1;
 
-            for (cyc_after_in = 1; cyc_after_in <= 4000; cyc_after_in = cyc_after_in + 1) begin
+            for (cyc_after_in = 1; cyc_after_in <= 5000; cyc_after_in = cyc_after_in + 1) begin
                 // Exercise stray in_first with in_valid=0 during processing
                 in_first = (cyc_after_in == 50) ? 1'b1 : 1'b0;
                 tick;
@@ -153,7 +153,7 @@ module tb_rs_dec;
                 $display("FAIL: blk %0d got %0d output bytes, expected 187", b_idx, out_cnt);
                 err_cnt = err_cnt + 1;
             end
-            if (last_out_cyc > 4000 || last_out_cyc < 0) begin
+            if (last_out_cyc > 5000 || last_out_cyc < 0) begin
                 $display("FAIL: blk %0d invalid latency %0d", b_idx, last_out_cyc);
                 err_cnt = err_cnt + 1;
             end else begin
@@ -237,7 +237,7 @@ module tb_rs_dec;
         blk_idx = blk_idx + 1;
 
         if (err_cnt == 0 && blk_idx > 0) begin
-            $display("PASS: %0d blocks verified (max_lat=%0d, max_decodable_lat=%0d, max_uncorr_lat=%0d cycles <= 4000)",
+            $display("PASS: %0d blocks verified (max_lat=%0d, max_decodable_lat=%0d, max_uncorr_lat=%0d cycles <= 5000)",
                      blk_idx, max_lat, max_clean_lat, max_err_lat);
         end else begin
             $display("FAIL: %0d errors across %0d blocks", err_cnt, blk_idx);

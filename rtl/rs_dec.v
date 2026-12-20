@@ -255,7 +255,7 @@ module rs_dec (
     reg [7:0] inv_q;
 
     always @(*) begin
-        if (state == ST_BM_DISC)
+        if (state == ST_BM_DISC || state == ST_BM_INV)     // held through the settle cycle of ST_BM_INV
             inv_addr = bm_b;
         else
             inv_addr = fn_den;
@@ -304,10 +304,20 @@ module rs_dec (
         endcase
     end
 
-    wire [7:0] s_rd_val = S[s_rd_addr];
-    wire [7:0] c_rd_val = C[c_rd_addr];
-    wire [7:0] b_rd_val = B[idx];
-    wire [7:0] w_rd_val = W[w_rd_addr];
+    // Timing: address selection and array read are separate clocks.  The arithmetic states run every other
+    // clock ("go"), so the registered addresses always belong to the current state and counters.
+    reg [4:0] s_rd_q, c_rd_q, w_rd_q, b_rd_q;
+    always @(posedge clk) begin s_rd_q <= s_rd_addr; c_rd_q <= c_rd_addr; w_rd_q <= w_rd_addr; b_rd_q <= idx; end
+    wire [7:0] s_rd_val = S[s_rd_q];
+    wire [7:0] c_rd_val = C[c_rd_q];
+    wire [7:0] b_rd_val = B[b_rd_q];
+    wire [7:0] w_rd_val = W[w_rd_q];
+
+    wire slow = state == ST_BM_DISC || state == ST_BM_INV || state == ST_BM_UPD || state == ST_OMEGA ||
+                state == ST_CHIEN_INIT || state == ST_FORNEY_NUM || state == ST_FORNEY_VAL;
+    reg  tick;
+    wire go = !slow || tick;
+    always @(posedge clk) tick <= !rst && slow && !tick;
 
     // Combinational status vectors
     wire [7:0] any_synd_vec =
@@ -354,7 +364,7 @@ module rs_dec (
     end
 
     wire chien_step = ((state == ST_CHIEN) && (ch_v != 8'd0)) ||
-                      ((state == ST_FORNEY_VAL) && mul_phase);
+                      ((state == ST_FORNEY_VAL) && mul_phase && go);
 
     // ------------------------------------------------------------------------
     // Main sequential FSM
@@ -403,7 +413,7 @@ module rs_dec (
                 x_inv <= gf_mul(x_inv, 8'h02);
             end
 
-            case (state)
+            if (go) case (state)
                 ST_IDLE: begin
                     mul_phase <= 1'b0;
                     if (in_valid && in_first) begin

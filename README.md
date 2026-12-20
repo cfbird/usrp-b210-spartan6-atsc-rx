@@ -2,8 +2,9 @@
 
 Complex baseband in, MPEG transport stream out, all in FPGA logic.
 
-> **Status: work in progress. Verified in simulation only. It has not yet run on hardware**, and it is not yet
-> integrated into the B210's UHD FPGA image (no place-and-route, no bitstream).
+> **Status: it decodes live off-air TV on a real B210.** Ten minutes on RF channel 15 (479 MHz): 7,726,979 transport
+> packets, 50 uncorrectable (the count did not move after start-up), host program at **6 % of one CPU core**.
+> Echo and weak-signal performance has only been tested in simulation.
 
 This replaces an earlier design in this repository (tag `legacy-tier3`), whose README claimed a working receiver.
 It was not one: see [What was wrong with the previous design](#what-was-wrong-with-the-previous-design).
@@ -13,11 +14,25 @@ It was not one: see [What was wrong with the previous design](#what-was-wrong-wi
 | Piece | State |
 |---|---|
 | Integer reference model (C++) | done; passes golden comparison and 18 stress cases |
-| Verilog receiver (`rtl/atsc_rx_top.v`) | written; blocks bit-exact with the model in ISim |
-| Whole-chain RTL simulation | passes: 2.6 million I/Q samples to 1,296 transport packets, identical to the model |
-| Synthesis (XST) | fits, 104 MHz estimate against a 100 MHz target |
-| Place-and-route inside the B210 image | **not done** |
-| On-air test on hardware | **not done** |
+| Verilog receiver (`rtl/atsc_rx_top.v`) | done; bit-exact with the model in ISim |
+| B210 (UHD 4.9.0.1) image | builds, meets timing at 100 MHz |
+| Live reception on hardware | works (receive only, one channel, one location) |
+| Echoes, weak signal, other channels on hardware | **not tested** |
+
+## Running it
+
+Receive only: this image has **no transmit chain**, and only RX channel 0 works. It is for the B210
+(XC6SLX150), not the B200. Nothing is flashed; the B210 loads its FPGA over USB each time.
+
+```sh
+fpga/b210/build.sh                 # clones UHD v4.9.0.1, patches it, builds build/usrp_b210_atsc.bin (35-45 min)
+cd host && g++ -O2 -std=c++17 atsc_b210_rx.cpp -o atsc_b210_rx -luhd
+./atsc_b210_rx --fpga ../build/usrp_b210_atsc.bin --freq 479e6 --gain 36 --port 1234   # MPEG-TS on UDP 127.0.0.1:1234
+./restore_stock.sh                 # reload the stock UHD image
+```
+
+`--ts out.ts` also writes the stream to a file; `--raw out.sc16` turns the receiver off and records I/Q instead.
+The build script fails, and renames the bitstream, if timing is not met.
 
 ## Signal chain
 
@@ -87,38 +102,49 @@ channel interference and weak real signals are **untested**.
 
 | Test | Scope | Result |
 |---|---|---|
-| `sim/fe/run.sh` | rrc_fir, fpll, dcagc; 200,000 samples, both loop widths | 0 errors at every stage |
-| `sim/fe/run_sync.sh` | seg_sync, field_sync; 640k symbols | 0 errors |
-| `sim/fe/run_sync.sh` (100 ppm input) | same, with acquisition sweep | 0 errors |
-| `sim/eq/run.sh 3 35` | equalizer; 970 segments, 807,040 symbols, mid-run restart | 0 errors |
-| `sim/backend/run.sh 15600 1248` | trellis to TS; 1,236 segments, 5,747 corrected bytes, 274 uncorrectable | 0 errors |
-| `sim/backend/run.sh 16224 384 100` | part of a field dropped | 0 errors after resync |
-| `CPS=8 sim/backend/run.sh ...` | fastest symbol rate the back end allows | 0 errors |
+| `sim/fe/run.sh` | rrc_fir, fpll, dcagc; both loop widths | 0 errors at every stage |
+| `sim/fe/run_sync.sh` | seg_sync, field_sync; including +/-100 ppm and a reset-and-replay pass | 0 errors |
+| `sim/eq/run.sh 3 35` | equalizer; 807,040 symbols, mid-run restart | 0 errors |
+| `sim/backend/run.sh` | trellis to TS; 1,236 segments, also with lost data and at the fastest symbol rate | 0 errors |
 | `sim/rs/run.sh` | 76 blocks: clean, 1-10 errors, 11+ errors, edge cases | pass |
-| `sim/fe/run_top.sh` | whole receiver, I/Q to TS | 1,296 of 1,296 packets identical to the model; 0 continuity errors in 1,185 checks |
+| `sim/fe/run_top.sh` | whole receiver, I/Q to TS | 1,296 of 1,296 packets identical to the model |
+| `sim/fe/run_b210.sh` | B210 wrapper: FIFOs, packing, restart | identical (second run from packet 60) |
 
-In the whole-chain run 47 packets (all in the first 50) are flagged uncorrectable while the equaliser converges.
-That run covers 0.12 s of signal and does not exercise restart.
+### Post-synthesis netlist simulation
 
-The equaliser testbench's negative path (does the testbench fail when it should) was checked by inspection only.
+RTL simulation did not catch an XST mis-synthesis (below), so the synthesized netlists are simulated too
+(`sim/netlist/`):
 
-### Synthesis (XST 14.7, xc6slx150-3; estimates, before place-and-route)
+| Netlist | Result |
+|---|---|
+| rrc_fir, fpll, dcagc (chained) | pass |
+| seg_sync, field_sync | pass |
+| equalizer | short run (3 segments in, 1 out): 0 sample errors; a longer run is still to be done |
+| trellis_dec, deint, derand | pass (180 segments) |
+| rs_dec | pass (76 blocks) |
+| top-level glue, B210 wrapper, async FIFOs | **not simulated as netlists** |
 
-Whole receiver: **24,832 LUT (26 %), 12,946 FF (7 %), 111 DSP48A1 (61 %), 26 block RAM (9 %), 9.59 ns (104 MHz).**
+### On hardware (B210, RF channel 15, antenna on TX/RX, gain 36)
 
-| Module | LUT | DSP | Block RAM | Min period |
-|---|---|---|---|---|
-| rrc_fir (x2) | 1,406 each | 9 each | 0 | 3.4 ns |
-| fpll | 3,447 | 6 | 4 | 7.8 ns |
-| dcagc | 311 | 3 | 0 | 6.9 ns |
-| seg_sync | 1,361 | 4 | 2 | 8.3 ns |
-| field_sync | 191 | 0 | (buffer) | 6.4 ns |
-| equalizer | 11,938 | 80 | 7 | 8.2 ns |
-| atsc_backend (four modules below) | 4,003 | 0 | 12 | 9.0 ns |
-| &nbsp;&nbsp;rs_dec | 1,874 | 0 | 1 | 7.8 ns |
+| Run | Result |
+|---|---|
+| 20 s | 257,733 packets, 47 uncorrectable (all in the first 49), 0 continuity errors in 248,855 checks, 0 restarts / overflows / dropped words; 3 programs; video frame decoded |
+| 10 min | 7,726,979 packets, 50 uncorrectable, 0 restarts / overflows / dropped words |
+| 10 min, host load | user 11.1 s + system 28.0 s over 601 s = 6 % of one core; 18 MB memory |
 
-The stock B210 image already uses 152 of 180 DSP slices and 190 of 268 block RAMs, so the receiver can only go
-in after removing the transmit chain and second radio. That work is not done.
+Continuity counters were checked on the 20 s run only. This is one strong, clean channel at one location.
+
+### Resources after place-and-route (whole B210 image)
+
+| Resource | Used | Available |
+|---|---|---|
+| Slice LUTs | 37,269 | 92,152 (40 %) |
+| Slice registers | 31,540 | 184,304 (17 %) |
+| Occupied slices | 14,174 | 23,038 (61 %) |
+| DSP48A1 | 161 | 180 (89 %) |
+| RAMB16 / RAMB8 | 195 / 25 | 268 / 536 |
+
+To fit, the image drops the DUC (transmit) chain and most of the second radio.
 
 ## Findings worth knowing
 
@@ -131,12 +157,25 @@ in after removing the transmit chain and second radio. That work is not done.
 - **ISim zero-extends `wire signed [W] w = narrow_signed;`** (seen repeatedly). Write sign extension explicitly.
 - Also in Verilog: one unsigned operand (including a part-select) makes `>>>` a logical shift.
 
+### XST can silently build a different circuit
+
+The first image that met timing produced only bad packets, while raw I/Q recorded through the same image decoded
+fine in the model. Cause: a small queue RAM written from both branches of an `if`/`else`, one branch writing a
+constant, synthesized as **storing only the constant**. RTL simulation was correct; only the netlist simulation and
+the hardware showed it. Fix: one write statement with a multiplexed address/data/enable (`rtl/fpll.v`,
+`rtl/seg_sync.v`).
+
+A trap in testing for it: a netlist is held in global set/reset for the first 100 ns, so a testbench that releases
+reset earlier never resets the netlist at all, and every output mismatches.
+
 ### Bugs found by review, not by the tests
 
 - Back end: readout too slow at 8 clocks/symbol (dropped a packet); spurious bytes on mid-stream reset; a
   dual-port block RAM read/write collision that behavioural simulation cannot show; a RAM that did not infer.
+- Front end: stale queue entries and filter history surviving a restart.
 - Model: no reacquisition after a 1 ms dropout; no lock at +/-100 ppm; failed with -6 dB echoes; pass criteria
   that accepted large amounts of corrupt output; left shifts of negative values.
+- Build: the script reported success for a bitstream that failed timing.
 
 ## What was wrong with the previous design
 
@@ -147,14 +186,15 @@ Radio on the host CPU.
 
 ## Not yet tested or built
 
-- Integration into the UHD B210 image, the 21.524476 MSps sample path, packing TS bytes to the host, place-and-route.
-- The AD9361 at 2 samples/symbol (captures were recorded at 1.1 and resampled in software).
-- Reset or restart in the middle of a stream for the whole front end; watchdog behaviour in RTL.
-- Host software.
+- On hardware: echoes, weak signals, other channels, long runs beyond 10 minutes, antenna or signal loss and recovery.
+- Netlist simulation of the top-level glue and the B210 wrapper.
+- The clock-domain crossings in the B210 wrapper have no max-delay constraints.
+- Transmit, and the second RX channel, are not available in this image.
 
 ## Reproducing
 
-Needs Xilinx ISE 14.7 (set `XILINX_SETTINGS` to your `settings64.sh`), g++, Python with NumPy/SciPy, GNU Radio 3.10.
+Needs Xilinx ISE 14.7 (set `XILINX_SETTINGS` to your `settings64.sh`), UHD 4.9 with headers, git, g++, Python with NumPy/SciPy,
+GNU Radio 3.10.
 
 ```sh
 tools/fetch_ref.sh                      # gr-dtv sources used for constants and checks
@@ -163,13 +203,14 @@ python3 sim/gr_dump.py captures/ch15.cf32 captures/stages
 model/run_tests.sh                      # golden comparison + stress cases
 sim/backend/run.sh ; sim/rs/run.sh ; sim/fe/run.sh ; sim/fe/run_sync.sh ; sim/eq/run.sh ; sim/fe/run_top.sh
 sim/synth/synth.sh <top> rtl/<files>.v
+sim/netlist/run.sh ; sim/netlist/eqshort.sh cur      # post-synthesis netlists
 ```
 
 The back-end window arguments (`15600 1248` etc.) refer to segment numbers in our capture A.
 
 ## Layout
 
-`rtl/` Verilog &middot; `model/` reference receiver and its tests &middot; `sim/` testbenches, capture and golden scripts
+`rtl/` Verilog &middot; `fpga/b210/` UHD wrapper, patch and build script &middot; `host/` receiver program &middot; `model/` reference receiver and its tests &middot; `sim/` testbenches, capture and golden scripts
 &middot; `tools/` helpers
 
 ## Credits and license

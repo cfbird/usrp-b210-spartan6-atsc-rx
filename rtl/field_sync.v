@@ -56,7 +56,7 @@ module field_sync (
     end
     // read-out, one symbol per 4 clocks
     reg run; reg [9:0] ra; reg [1:0] ph; reg signed [12:0] q; reg r1v, first;
-    always @(posedge clk) q <= buff[{rbank, ra}];
+    always @(posedge clk) if (run) q <= buff[{rbank, ra}];    // only the finished bank is ever read
     always @(posedge clk) begin
         r1v <= 1'b0; out_valid <= 1'b0; out_sop <= 1'b0;
         if (clear) run <= 0;
@@ -66,6 +66,6 @@ module field_sync (
             if (ph == 2'd1) begin r1v <= 1'b1; first <= ra == 0; end
             if (ph == 2'd3) begin if (ra == 10'd831) run <= 0; else ra <= ra + 1'b1; end
         end
-        if (r1v) begin out_valid <= 1'b1; out_sop <= first; out_sym <= q; end
+        if (r1v && !clear) begin out_valid <= 1'b1; out_sop <= first; out_sym <= q; end
     end
 endmodule
