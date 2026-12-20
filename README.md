@@ -4,7 +4,7 @@ Complex baseband in, MPEG transport stream out, all in FPGA logic.
 
 > **Status: it decodes live off-air TV on a real B210.** Ten minutes on RF channel 15 (479 MHz): 7,726,979 transport
 > packets, 50 uncorrectable (the count did not move after start-up), host program at **6 % of one CPU core**.
-> Echo and weak-signal performance has only been tested in simulation.
+> Echo and weak-signal performance has only been measured in simulation.
 
 This replaces an earlier design in this repository (tag `legacy-tier3`), whose README claimed a working receiver.
 It was not one: see [What was wrong with the previous design](#what-was-wrong-with-the-previous-design).
@@ -16,8 +16,8 @@ It was not one: see [What was wrong with the previous design](#what-was-wrong-wi
 | Integer reference model (C++) | done; passes golden comparison and 18 stress cases |
 | Verilog receiver (`rtl/atsc_rx_top.v`) | done; bit-exact with the model in ISim |
 | B210 (UHD 4.9.0.1) image | builds, meets timing at 100 MHz |
-| Live reception on hardware | works (receive only, one channel, one location) |
-| Echoes, weak signal, other channels on hardware | **not tested** |
+| Live reception on hardware | works (receive only, one location) |
+| Echoes and weak signal on hardware | **not tested** under controlled conditions |
 
 ## Running it
 
@@ -28,6 +28,7 @@ Receive only: this image has **no transmit chain**, and only RX channel 0 works.
 fpga/b210/build.sh                 # clones UHD v4.9.0.1, patches it, builds build/usrp_b210_atsc.bin (35-45 min)
 cd host && g++ -O2 -std=c++17 atsc_b210_rx.cpp -o atsc_b210_rx -luhd
 ./atsc_b210_rx --fpga ../build/usrp_b210_atsc.bin --freq 479e6 --gain 36 --port 1234   # MPEG-TS on UDP 127.0.0.1:1234
+./scan_channels.sh                 # which RF channels decode
 ./restore_stock.sh                 # reload the stock UHD image
 ```
 
@@ -132,7 +133,20 @@ RTL simulation did not catch an XST mis-synthesis (below), so the synthesized ne
 | 10 min | 7,726,979 packets, 50 uncorrectable, 0 restarts / overflows / dropped words |
 | 10 min, host load | user 11.1 s + system 28.0 s over 601 s = 6 % of one core; 18 MB memory |
 
-Continuity counters were checked on the 20 s run only. This is one strong, clean channel at one location.
+Continuity counters were checked on the 20 s run only.
+
+A scan of RF 2-36 (`host/scan_channels.sh`, 5 s per channel, one antenna position):
+
+| Result | Channels |
+|---|---|
+| Decode cleanly (only start-up errors) | 5: four carry programs, one sends only null packets |
+| Field sync, but (nearly) all packets bad | 8 |
+| No lock | the rest |
+
+For the four of the failing channels checked, the software model also fails on recorded I/Q (training SNR 4-14 dB,
+against about 15 dB needed), so those are limited by the signal or the equalizer design, not by the FPGA
+implementation. The strongest of them has about 6 dB of in-band ripple, which points to multipath: the best
+candidate for improving the equalizer.
 
 ### Resources after place-and-route (whole B210 image)
 
@@ -186,7 +200,7 @@ Radio on the host CPU.
 
 ## Not yet tested or built
 
-- On hardware: echoes, weak signals, other channels, long runs beyond 10 minutes, antenna or signal loss and recovery.
+- On hardware: controlled echo and weak-signal tests, long runs beyond 10 minutes, antenna or signal loss and recovery.
 - Netlist simulation of the top-level glue and the B210 wrapper.
 - The clock-domain crossings in the B210 wrapper have no max-delay constraints.
 - Transmit, and the second RX channel, are not available in this image.
