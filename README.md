@@ -28,6 +28,7 @@ Receive only: this image has **no transmit chain**, and only RX channel 0 works.
 fpga/b210/build.sh                 # clones UHD v4.9.0.1, patches it, builds build/usrp_b210_atsc.bin (35-45 min)
 cd host && g++ -O2 -std=c++17 atsc_b210_rx.cpp -o atsc_b210_rx -luhd
 ./atsc_b210_rx --fpga ../build/usrp_b210_atsc.bin --freq 479e6 --gain 36 --port 1234   # MPEG-TS on UDP 127.0.0.1:1234
+mpv udp://127.0.0.1:1234           # watch it (second terminal); in mpv, `_` changes program
 ./scan_channels.sh                 # which RF channels decode
 ./restore_stock.sh                 # reload the stock UHD image
 ```
@@ -125,17 +126,22 @@ RTL simulation did not catch an XST mis-synthesis (below), so the synthesized ne
 | rs_dec | pass (76 blocks) |
 | top-level glue, B210 wrapper, async FIFOs | **not simulated as netlists** |
 
-### On hardware (B210, RF channel 15, antenna on TX/RX, gain 36)
+### On hardware (B210, antenna on TX/RX, gain 36)
+
+The antenna was a small **433 MHz ISM-band antenna**, not a TV antenna. It was good enough for several UHF
+channels and one VHF one. Results are on RF channel 15 unless noted.
 
 | Run | Result |
 |---|---|
 | 20 s | 257,733 packets, 47 uncorrectable (all in the first 49), 0 continuity errors in 248,855 checks, 0 restarts / overflows / dropped words; 3 programs; video frame decoded |
 | 10 min | 7,726,979 packets, 50 uncorrectable, 0 restarts / overflows / dropped words |
+| 9 min, RF 23 | 7,068,919 packets, 50 uncorrectable, 0 restarts / overflows / dropped words |
 | 10 min, host load | user 11.1 s + system 28.0 s over 601 s = 6 % of one core; 18 MB memory |
 
-Continuity counters were checked on the 20 s run only.
+Continuity counters were checked on the 20 s run only. The stream played live in `mpv` and recorded to a file with
+all its programs.
 
-A scan of RF 2-36 (`host/scan_channels.sh`, 5 s per channel, one antenna position):
+A scan of RF 2-36 (`host/scan_channels.sh`, 5 s per channel, that same antenna in one position):
 
 | Result | Channels |
 |---|---|
@@ -145,8 +151,9 @@ A scan of RF 2-36 (`host/scan_channels.sh`, 5 s per channel, one antenna positio
 
 For the four of the failing channels checked, the software model also fails on recorded I/Q (training SNR 4-14 dB,
 against about 15 dB needed), so those are limited by the signal or the equalizer design, not by the FPGA
-implementation. The strongest of them has about 6 dB of in-band ripple, which points to multipath: the best
-candidate for improving the equalizer.
+implementation. The strongest of them has about 6 dB of in-band ripple (multipath, the off-band antenna, or
+both): the best candidate for improving reception. Several failing channels are VHF, where this antenna is far off
+its band, so a proper antenna should be tried before drawing conclusions about the receiver.
 
 ### Resources after place-and-route (whole B210 image)
 
