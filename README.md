@@ -29,9 +29,12 @@ fpga/b210/build.sh                 # clones UHD v4.9.0.1, patches it, builds bui
 cd host && g++ -O2 -std=c++17 atsc_b210_rx.cpp -o atsc_b210_rx -luhd
 ./atsc_b210_rx --fpga ../build/usrp_b210_atsc.bin --freq 479e6 --gain 36 --port 1234   # MPEG-TS on UDP 127.0.0.1:1234
 mpv udp://127.0.0.1:1234           # watch it (second terminal); in mpv, `_` changes program
-./scan_channels.sh                 # which RF channels decode
+./scan_channels.sh                 # scan RF 2-36: which channels lock and decode
 ./restore_stock.sh                 # reload the stock UHD image
 ```
+
+`scan_channels.sh [gain] [seconds] [channels...]` tunes each US RF channel (2-36 by default) in turn and prints whether the receiver
+locks and how many packets are bad, so you can see what your antenna and location can receive. It is receive only.
 
 `--ts out.ts` also writes the stream to a file; `--raw out.sc16` turns the receiver off and records I/Q instead.
 The build script fails, and renames the bitstream, if timing is not met.
